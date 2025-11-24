@@ -70,8 +70,9 @@
     # ------------------------------------------------------
     RUN mkdir -p /opt/codeql
     WORKDIR /opt/codeql
-    RUN curl -L https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.20.7/codeql-bundle-linux64.tar.gz \
-        | tar -xz --strip-components=1 -C /opt/codeql
+    RUN curl -L -o /tmp/codeql.tar.gz https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.20.7/codeql-bundle-linux64.tar.gz && \
+        tar -xz --strip-components=1 -C /opt/codeql -f /tmp/codeql.tar.gz && \
+        rm /tmp/codeql.tar.gz
     
     # Make CodeQL easily accessible on PATH
     ENV PATH="/opt/codeql/:${PATH}"
@@ -117,10 +118,11 @@
     RUN mkdir -p /app/tasks /app/logs
     
     # ------------------------------------------------------
-    # Build and copy SVF binaries
+    # Copy SVF and analysis binaries
     # ------------------------------------------------------
     COPY SVF/build/bin/wpa /app/strategy/jeff/wpa
-    COPY SVF/build/bin/fundef-bc /app/strategy/jeff/fundef-bc
+    COPY fundef /app/strategy/jeff/fundef
+    COPY funtarget /app/strategy/jeff/funtarget
     COPY SVF/build/lib/extapi.bc /usr/local/lib/extapi.bc
     COPY SVF/build/lib/extapi.bc /app/strategy/jeff/extapi.bc
 

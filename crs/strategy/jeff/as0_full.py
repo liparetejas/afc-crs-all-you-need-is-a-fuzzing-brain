@@ -74,7 +74,8 @@ GEMINI_MODEL_FLASH_LITE = "gemini-2.5-flash-lite-preview-06-17"
 GROK_MODEL = "xai/grok-3-beta"
 CLAUDE_MODEL_SONNET_4 = "claude-sonnet-4-20250514"
 CLAUDE_MODEL_OPUS_4 = "claude-opus-4-20250514"
-MODELS = [CLAUDE_MODEL, OPENAI_MODEL, CLAUDE_MODEL_OPUS_4, OPENAI_MODEL_O3, GEMINI_MODEL_PRO_25]
+# Use only Gemini to avoid other providers
+MODELS = [GEMINI_MODEL_PRO_25]
 
 
 def get_fallback_model(current_model, tried_models):
@@ -3294,7 +3295,8 @@ def doAdvancedPoV_full(log_file,fuzzer_src_path, fuzzer_code, fuzzer_path, fuzze
         return doAdvancedPoV0(log_file,initial_msg,fuzzer_path,fuzzer_name,sanitizer,project_dir,project_name,focus,language, check_patch_success)
     elif POV_PHASE == 1:
         MAX_ITERATIONS = 3
-        MODELS = [CLAUDE_MODEL, OPENAI_MODEL, OPENAI_MODEL_O3]
+        # Use only Gemini during POV phase
+        MODELS = [GEMINI_MODEL_PRO_25]
         # try different categories of common vulnerabilities
         if language.startswith('c'):
             categories = vul_categories_c[:]

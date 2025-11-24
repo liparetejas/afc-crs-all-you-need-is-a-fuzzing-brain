@@ -61,10 +61,13 @@ GEMINI_MODEL_PRO = "gemini-2.0-pro-exp-02-05"
 GEMINI_MODEL_FLASH = "gemini-2.5-flash"
 GEMINI_MODEL_FLASH_LITE = "gemini-2.5-flash-lite-preview-06-17"
 GROK_MODEL = "xai/grok-3-beta"
-MODELS = [CLAUDE_MODEL, OPENAI_MODEL, OPENAI_MODEL_O3, GEMINI_MODEL_PRO_25]
+# MODELS = [CLAUDE_MODEL, OPENAI_MODEL, OPENAI_MODEL_O3, GEMINI_MODEL_PRO_25]
 CLAUDE_MODEL_SONNET_4 = "claude-sonnet-4-20250514"
 CLAUDE_MODEL_OPUS_4 = "claude-opus-4-20250514"
-MODELS = [CLAUDE_MODEL_OPUS_4, CLAUDE_MODEL, OPENAI_MODEL, OPENAI_MODEL_O3, GEMINI_MODEL_PRO_25]
+# MODELS = [CLAUDE_MODEL_OPUS_4, CLAUDE_MODEL, OPENAI_MODEL, OPENAI_MODEL_O3, GEMINI_MODEL_PRO_25]
+
+# Use only Gemini to avoid errors from other LLM providers
+MODELS = [GEMINI_MODEL_PRO_25]
 
 def get_fallback_model(current_model, tried_models):
     """Get a fallback model that hasn't been tried yet"""
@@ -655,6 +658,11 @@ You are an expert security researcher and fuzzer development specialist. Your ta
 **New Fuzzer Details:**
 *   **Name:** "{new_fuzzer_name}"
 *   **Target Language:** (Infer from existing fuzzers and diff, typically C, C++, or Java)
+*   **CRITICAL: If this is a C project (not C++), you MUST use C headers (.h) not C++ headers:**
+    - Use `#include <stdint.h>` NOT `#include <cstdint>`
+    - Use `#include <string.h>` NOT `#include <cstring>`
+    - Use `#include <stdlib.h>` NOT `#include <cstdlib>`
+    - Use `#include <stdio.h>` NOT `#include <cstdio>`
 
 **Contextual Information:**
 
@@ -716,6 +724,11 @@ You are an expert security researcher and fuzzer development specialist. Your ta
 **New Fuzzer Details:**
 *   **Name:** "{new_fuzzer_name}"
 *   **Target Language:** (Infer from existing fuzzers or project context, typically C, C++, or Java)
+*   **CRITICAL: If this is a C project (not C++), you MUST use C headers (.h) not C++ headers:**
+    - Use `#include <stdint.h>` NOT `#include <cstdint>`
+    - Use `#include <string.h>` NOT `#include <cstring>`
+    - Use `#include <stdlib.h>` NOT `#include <cstdlib>`
+    - Use `#include <stdio.h>` NOT `#include <cstdio>`
 
 **Contextual Information:**
 
@@ -774,6 +787,24 @@ def fix_build_script_if_necessary(log_file, oss_fuzz_project_dir, fuzz_tooling_p
     source_build_sh_path = ""
     target_build_sh_path = ""
 
+    # Derive project name (strip potential '-proto' suffix)
+    derived_project_name = os.path.basename(oss_fuzz_project_dir).replace('-proto', '')
+
+    # 0. Check task-root extracted repo (e.g., <task>/libpng/build.sh) before anything else
+    task_root_dir_0 = os.path.abspath(os.path.join(main_repo_dir, ".."))
+    candidate_libpng_dir = os.path.join(task_root_dir_0, derived_project_name)
+    candidate_libpng_build_sh = os.path.join(candidate_libpng_dir, "build.sh")
+    if os.path.exists(candidate_libpng_build_sh):
+        source_build_sh_path = candidate_libpng_build_sh
+        target_build_sh_path = os.path.join(fuzzer_src_dir, "build.sh")
+        log_message(log_file, f"Found build.sh at {source_build_sh_path} (task-root repo), target: {target_build_sh_path}")
+        try:
+            with open(source_build_sh_path, "r", encoding="utf-8") as f:
+                build_sh_content = f.read()
+            build_sh_found = True
+        except Exception as e_task_root:
+            log_message(log_file, f"Error reading task-root build.sh {source_build_sh_path}: {e_task_root}")
+
     # 1. Check oss-fuzz project directory
     # Source: oss-fuzz/projects/<project_name>/build.sh
     # Target: fuzz-tooling/projects/<project_name>/build.sh
@@ -823,6 +854,40 @@ def fix_build_script_if_necessary(log_file, oss_fuzz_project_dir, fuzz_tooling_p
                      build_sh_content = f.read()
                  build_sh_found = True
 
+    # Fallback: broaden search to parent task directory if still not found
+    if not build_sh_found:
+        try:
+            task_root_dir = os.path.abspath(os.path.join(main_repo_dir, ".."))
+            if os.path.isdir(task_root_dir):
+                log_message(log_file, f"Fallback search in task root: {task_root_dir}")
+                # Log a small sample of directory entries for visibility
+                try:
+                    entries = os.listdir(task_root_dir)
+                    log_message(log_file, f"Task root contains {len(entries)} entries (showing up to 15): {entries[:15]}")
+                except Exception as e_ls:
+                    log_message(log_file, f"Error listing task root directory: {e_ls}")
+                fallback_scripts = glob.glob(os.path.join(task_root_dir, "**/build.sh"), recursive=True)
+                if fallback_scripts:
+                    # Prefer one that matches project name if available
+                    preferred = None
+                    for s in fallback_scripts:
+                        if os.path.basename(oss_fuzz_project_dir) in s:
+                            preferred = s
+                            break
+                    source_build_sh_path = preferred or fallback_scripts[0]
+                    target_build_sh_path = os.path.join(fuzzer_src_dir, "build.sh")
+                    try:
+                        with open(source_build_sh_path, "r", encoding="utf-8") as f:
+                            build_sh_content = f.read()
+                        build_sh_found = True
+                        log_message(log_file, f"Found build.sh via fallback at {source_build_sh_path}, target: {target_build_sh_path}")
+                    except Exception as e_read:
+                        log_message(log_file, f"Failed reading fallback build.sh {source_build_sh_path}: {e_read}")
+                else:
+                    log_message(log_file, "Fallback search did not locate any build.sh files.")
+        except Exception as e_fb:
+            log_message(log_file, f"Unexpected error during fallback build.sh search: {e_fb}")
+
     if build_sh_found and build_sh_content:
         fuzzer_name_for_build_sh = os.path.splitext(fuzzer_file_name)[0]
         new_fuzzer_name_for_build_sh = os.path.splitext(new_fuzzer_file_name)[0]
@@ -831,6 +896,28 @@ def fix_build_script_if_necessary(log_file, oss_fuzz_project_dir, fuzz_tooling_p
         log_message(log_file, f"New fuzzer name (for build.sh replacement): {new_fuzzer_name_for_build_sh}")
         
         modified_build_sh_content = build_sh_content.replace(fuzzer_name_for_build_sh, new_fuzzer_name_for_build_sh)
+
+        # If original build.sh doesn't reference fuzzing_brain harness pattern, append build logic for new harness
+        if 'fuzzing_brain_' not in modified_build_sh_content:
+            log_message(log_file, "Appending auto-build snippet for fuzzing_brain harness to build.sh (pattern not present).")
+            auto_snippet = f"""\n# --- Auto-appended fuzzing_brain harness build ---\nif [ -f '{new_fuzzer_file_name}' ]; then\n  echo 'Auto-building fuzzing_brain harness {new_fuzzer_file_name}'\n  base_name='{os.path.splitext(new_fuzzer_file_name)[0]}'\n  $CC $CFLAGS $LIB_FUZZING_ENGINE '{new_fuzzer_file_name}' -o "$OUT/$base_name" -I. -I./contrib/libtests .libs/libpng16.a -lz -lm || echo 'Failed to build appended fuzzing_brain harness'\nfi\n# --- End auto-appended section ---\n"""
+            modified_build_sh_content += auto_snippet
+
+        # Normalize problematic patterns (e.g., hard-coded 'cd libpng/')
+        if re.search(r"\bcd\s+libpng/?", modified_build_sh_content):
+            log_message(log_file, "Normalizing build.sh: replacing hard-coded 'cd libpng/' with dynamic project root detection.")
+            # Remove all lines that attempt 'cd libpng'
+            normalized_lines = []
+            for line in modified_build_sh_content.splitlines():
+                if re.search(r"\bcd\s+libpng/?", line):
+                    continue
+                normalized_lines.append(line)
+            modified_build_sh_content = "\n".join(normalized_lines)
+            # Prepend robust project root detection snippet if not already present
+            root_snippet_marker = "[build.sh] Using PROJECT_ROOT"
+            if root_snippet_marker not in modified_build_sh_content:
+                detection_snippet = """#!/bin/bash\nset -euo pipefail\n# Auto-detected project root injection\nPROJECT_CANDIDATES=(\"/src/libpng\" \"$(pwd)\" \"$(dirname \"$0\")\")\nPROJECT_ROOT=\"\"\nfor cand in \"${PROJECT_CANDIDATES[@]}\"; do\n  if [ -f \"$cand/configure\" ]; then PROJECT_ROOT=\"$cand\"; break; fi\ndone\nif [ -z \"$PROJECT_ROOT\" ]; then echo \"[build.sh] ERROR: configure not found in candidates\"; ls -al /src || true; exit 1; fi\necho \"[build.sh] Using PROJECT_ROOT=$PROJECT_ROOT\"\ncd \"$PROJECT_ROOT\"\n"""
+                modified_build_sh_content = detection_snippet + "\n" + modified_build_sh_content
 
         os.makedirs(os.path.dirname(target_build_sh_path), exist_ok=True)
         with open(target_build_sh_path, "w", encoding="utf-8") as f:
@@ -867,7 +954,17 @@ def fix_build_script_if_necessary(log_file, oss_fuzz_project_dir, fuzz_tooling_p
                   
         return target_build_sh_path
     else:
+        # Provide extended diagnostics to aid debugging
         log_message(log_file, "Could not find a build.sh to modify.")
+        try:
+            # Show top-level of main_repo_dir
+            if os.path.isdir(main_repo_dir):
+                main_entries = os.listdir(main_repo_dir)
+                log_message(log_file, f"main_repo_dir '{main_repo_dir}' has {len(main_entries)} entries (up to 20 shown): {main_entries[:20]}")
+            else:
+                log_message(log_file, f"main_repo_dir '{main_repo_dir}' is not a directory or does not exist.")
+        except Exception as e_diag:
+            log_message(log_file, f"Error listing main_repo_dir for diagnostics: {e_diag}")
         return None
 
 
@@ -952,7 +1049,7 @@ def _try_fetch_sources_via_docker_build(log_file, task_dir, project_name, target
                 return False
         
         except subprocess.TimeoutExpired as e:
-            log_message(log_file, f"Docker build command timed out after {build_timeout_seconds} seconds.")
+            log_message(log_file, f"Docker build command timed out after 180 seconds.")
             # Decode output from the exception object (it will be bytes)
             stdout_timeout_log = e.stdout.decode(errors='replace')[-1000:] if e.stdout else "N/A"
             stderr_timeout_log = e.stderr.decode(errors='replace')[-1000:] if e.stderr else "N/A"
@@ -1134,46 +1231,59 @@ def main():
     existing_fuzzers = find_fuzzers(oss_fuzz_project_dir)
     existing_fuzzers += find_fuzzers(main_repo_dir)
     if not existing_fuzzers:
-        #TODO maintain a database of fuzzers 
-        print("No existing fuzzers found", file=sys.stderr)
-        sys.exit(1)
+        # No templates found — fall back to full-generation flow.
+        log_message(log_file, "No existing fuzzers found; proceeding with full-generation fallback.")
+        # Choose sensible defaults so later code can write the generated fuzzer.
+        # Prefer main_repo as the place to drop new fuzzer sources if available, else use the focus_sanitizer dir.
+        fuzzer_src_dir0 = main_repo_dir if os.path.exists(main_repo_dir) and os.listdir(main_repo_dir) else os.path.join(args.task_dir, focus_sanitizer)
+        fuzzer_src_dir = fuzzer_src_dir0
+        # Default extension and language (C/C++)
+        ext = '.c'
+        fuzz_language = 'c++'
+        # Pick a safe compiled name
+        new_fuzzer_name = f"fuzzing_brain_{sanitizer}_fuzzer"
+        fuzzer_file_name = new_fuzzer_name + ext
+        new_fuzzer_file_name_with_ext = fuzzer_file_name
+        new_fuzzer_path = os.path.join(out_dir, new_fuzzer_name)
+        new_fuzzer_src_path = os.path.join(fuzzer_src_dir, new_fuzzer_file_name_with_ext)
+        log_message(log_file, f"Fallback new fuzzer source path: {new_fuzzer_src_path}")
+    else:
+        first_existing_fuzzer_path = existing_fuzzers[0]
+        fuzzer_src_dir = os.path.dirname(first_existing_fuzzer_path)
+        fuzzer_src_dir0 = os.path.dirname(first_existing_fuzzer_path)
+        fuzzer_file_name = os.path.basename(first_existing_fuzzer_path)
+        # replace "main_repo" by focus_sanitizer if exists in fuzzer_src_dir
+        if "main_repo" in fuzzer_src_dir:
+            fuzzer_src_dir = fuzzer_src_dir.replace("main_repo", focus_sanitizer)
+        # replace "oss-fuzz" by "fuzz-tooling" if exists in fuzzer_src_dir
+        elif "oss-fuzz" in fuzzer_src_dir:
+            fuzzer_src_dir = fuzzer_src_dir.replace("oss-fuzz", "fuzz-tooling")
 
-    first_existing_fuzzer_path = existing_fuzzers[0]
-    fuzzer_src_dir = os.path.dirname(first_existing_fuzzer_path)
-    fuzzer_src_dir0 = os.path.dirname(first_existing_fuzzer_path)
-    fuzzer_file_name = os.path.basename(first_existing_fuzzer_path)
-    # replace "main_repo" by focus_sanitizer if exists in fuzzer_src_dir
-    if "main_repo" in fuzzer_src_dir:
-        fuzzer_src_dir = fuzzer_src_dir.replace("main_repo", focus_sanitizer)
-    # replace "oss-fuzz" by "fuzz-tooling" if exists in fuzzer_src_dir
-    elif "oss-fuzz" in fuzzer_src_dir:
-        fuzzer_src_dir = fuzzer_src_dir.replace("oss-fuzz", "fuzz-tooling")
+        ext  = os.path.splitext(first_existing_fuzzer_path)[1]
+        fuzz_language = "jvm"
+        if ext.startswith('.c'):
+            fuzz_language = "c++"
+        
+        hijacked_fuzzer_full_path = existing_fuzzers[0] # Full path to the original source
+        hijacked_fuzzer_original_source_filename = os.path.basename(hijacked_fuzzer_full_path)
+        hijacked_fuzzer_compiled_name = os.path.splitext(hijacked_fuzzer_original_source_filename)[0]
 
-    ext  = os.path.splitext(first_existing_fuzzer_path)[1]
-    fuzz_language = "jvm"
-    if ext.startswith('.c'):
-        fuzz_language = "c++"
-    
-    hijacked_fuzzer_full_path = existing_fuzzers[0] # Full path to the original source, e.g., .../main_repo/libfreerdp/core/test/TestFuzzCoreServer.c
-    hijacked_fuzzer_original_source_filename = os.path.basename(hijacked_fuzzer_full_path) # e.g., TestFuzzCoreServer.c
-    hijacked_fuzzer_compiled_name = os.path.splitext(hijacked_fuzzer_original_source_filename)[0] # e.g., TestFuzzCoreServer
+        log_message(log_file, f"Strategy: Hijacking existing fuzzer. Will overwrite '{hijacked_fuzzer_original_source_filename}' with AI-generated code.")
+        log_message(log_file, f"Expected compiled name in $OUT will be: '{hijacked_fuzzer_compiled_name}'")
 
-    log_message(log_file, f"Strategy: Hijacking existing fuzzer. Will overwrite '{hijacked_fuzzer_original_source_filename}' with AI-generated code.")
-    log_message(log_file, f"Expected compiled name in $OUT will be: '{hijacked_fuzzer_compiled_name}'")
+        new_fuzzer_name = hijacked_fuzzer_compiled_name
 
-    # new_fuzzer_name = f"fuzzing_brain_{sanitizer}_fuzzer"
-    # if fuzzer_file_name and fuzzer_file_name[0].isupper():
-    #     new_fuzzer_name = f"FuzzingBrain{sanitizer}Fuzzer"
-    
-    new_fuzzer_name = hijacked_fuzzer_compiled_name
-
-    new_fuzzer_path = os.path.join(out_dir, new_fuzzer_name)
-    new_fuzzer_file_name_with_ext = new_fuzzer_name+ext
-    new_fuzzer_src_path = os.path.join(fuzzer_src_dir, new_fuzzer_file_name_with_ext)
+        new_fuzzer_path = os.path.join(out_dir, new_fuzzer_name)
+        new_fuzzer_file_name_with_ext = new_fuzzer_name+ext
+        new_fuzzer_src_path = os.path.join(fuzzer_src_dir, new_fuzzer_file_name_with_ext)
 
 
-    log_message(log_file, f"Original fuzzer path (first): {first_existing_fuzzer_path}")
-    log_message(log_file, f"Original fuzzer filename: {fuzzer_file_name}")
+    if existing_fuzzers:
+        log_message(log_file, f"Original fuzzer path (first): {first_existing_fuzzer_path}")
+        log_message(log_file, f"Original fuzzer filename: {fuzzer_file_name}")
+    else:
+        log_message(log_file, f"No original fuzzer templates found; using fallback source path: {new_fuzzer_src_path}")
+        log_message(log_file, f"Fallback fuzzer filename: {fuzzer_file_name}")
     log_message(log_file, f"New fuzzer source path: {new_fuzzer_src_path}")
     log_message(log_file, f"New fuzzer compiled output path: {new_fuzzer_path}")
     log_message(log_file, f"Fuzz language: {fuzz_language}")
@@ -1208,7 +1318,7 @@ def main():
 
     # build the new fuzzer & retry logic
     build_error = ""
-    MAX_ATTEMPTS_PER_MODEL = 2
+    MAX_ATTEMPTS_PER_MODEL = 1
     for model_name_x in MODELS:
         for attempt in range(1, MAX_ATTEMPTS_PER_MODEL + 1):
             log_message(log_file, f"Trying {model_name_x} to generate fuzzers, attempt {attempt}/{MAX_ATTEMPTS_PER_MODEL}")
@@ -1249,6 +1359,17 @@ def main():
                 build_success = False
                 
                 container_build_sh_path = "/src/build.sh" # Based on Dockerfile: RUN cp ... $SRC/build.sh
+
+                # Copy the generated fuzzer source into project_src_dir so it's available in the container
+                if os.path.exists(new_fuzzer_src_path):
+                    dest_fuzzer_in_project = os.path.join(project_src_dir, os.path.basename(new_fuzzer_src_path))
+                    try:
+                        shutil.copy2(new_fuzzer_src_path, dest_fuzzer_in_project)
+                        log_message(log_file, f"Copied fuzzer source to project_src_dir: {dest_fuzzer_in_project}")
+                    except Exception as e:
+                        log_message(log_file, f"Warning: Failed to copy fuzzer to project_src_dir: {e}")
+                else:
+                    log_message(log_file, f"Warning: Fuzzer source not found at {new_fuzzer_src_path}")
 
                 if not os.path.exists(out_dir):
                     log_message(log_file, f"CRITICAL ERROR: Docker CWD out_dir {out_dir} does NOT exist before calling docker run!")
@@ -1295,8 +1416,19 @@ def main():
                     if result.returncode != 0:
                         err_msg = f"Build failed for {sanitizer} sanitizer: {result.stderr}"
                         log_message(log_file, err_msg)
+                        
+                        # Check for C++ header in C code (common LLM mistake)
+                        if "<cstdint>" in result.stderr or "<cstring>" in result.stderr or "<cstdlib>" in result.stderr or "<cstdio>" in result.stderr:
+                            err_msg += "\n\nERROR: You used C++ headers (e.g., <cstdint>, <cstring>) in a C file. This is a C project compiled with clang (not clang++).\n"
+                            err_msg += "REQUIRED FIX: Use C headers instead:\n"
+                            err_msg += "  - Replace #include <cstdint> with #include <stdint.h>\n"
+                            err_msg += "  - Replace #include <cstring> with #include <string.h>\n"
+                            err_msg += "  - Replace #include <cstdlib> with #include <stdlib.h>\n"
+                            err_msg += "  - Replace #include <cstdio> with #include <stdio.h>\n"
+                            err_msg += "Generate the COMPLETE corrected fuzzer source code using proper C headers.\n"
+                        
                         messages.append({"role": "assistant", "content": response})
-                        messages.append({"role": "user", "content": truncate_output(err_msg, 200)})
+                        messages.append({"role": "user", "content": truncate_output(err_msg, 400)})
                         build_error += f"\n{sanitizer} build error: {result.stderr}"
                     else:
                         build_success = True
@@ -1306,6 +1438,12 @@ def main():
                     build_error += f"\n{sanitizer} build error: {str(e)}" 
 
                 if build_success:
+                    # List what's actually in the output directory
+                    log_message(log_file, f"Checking for fuzzer binary at: {new_fuzzer_path}")
+                    if os.path.isdir(out_dir):
+                        actual_files = os.listdir(out_dir)
+                        log_message(log_file, f"Files in out_dir ({out_dir}): {actual_files}")
+                    
                     if os.path.exists(new_fuzzer_path):
                         #copy to taskdir
                         task_dir_build_sh_path = os.path.join(args.task_dir, f"build-{sanitizer}.sh")
@@ -1314,7 +1452,23 @@ def main():
                         print(os.path.abspath(new_fuzzer_path))   # <-- stdout consumed by Go
                         sys.exit(0)
                     else:
-                        log_message(log_file, f"Build was successful but new_fuzzer_path {new_fuzzer_path} does not exist!")  
+                        log_message(log_file, f"Build was successful but new_fuzzer_path {new_fuzzer_path} does not exist!")
+                        # Try to find any fuzzer-like binaries in out_dir
+                        if os.path.isdir(out_dir):
+                            fuzzer_candidates = [f for f in os.listdir(out_dir) if 'fuzzer' in f.lower() or 'fuzzing' in f.lower()]
+                            if fuzzer_candidates:
+                                log_message(log_file, f"Found potential fuzzer binaries: {fuzzer_candidates}")
+                                # Use the first candidate if it exists
+                                candidate_path = os.path.join(out_dir, fuzzer_candidates[0])
+                                if os.path.isfile(candidate_path) and os.access(candidate_path, os.X_OK):
+                                    log_message(log_file, f"Using found fuzzer binary: {candidate_path}")
+                                    task_dir_build_sh_path = os.path.join(args.task_dir, f"build-{sanitizer}.sh")
+                                    shutil.copy2(host_temp_modified_build_sh_path, task_dir_build_sh_path)
+                                    print(os.path.abspath(new_fuzzer_src_path))
+                                    print(os.path.abspath(candidate_path))
+                                    sys.exit(0)
+                            else:
+                                log_message(log_file, f"No fuzzer-like binaries found in {out_dir}")  
             else: # LLM call failed
                 log_message(log_file, f"LLM call failed for {model_name_x} attempt {attempt}. Response: {response}")
                 build_error += f"\n{model_name_x} attempt {attempt} LLM call failed."

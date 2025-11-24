@@ -70,10 +70,10 @@ GEMINI_MODEL_PRO = "gemini-2.0-pro-exp-02-05"
 GEMINI_MODEL_FLASH = "gemini-2.5-flash"
 GEMINI_MODEL_FLASH_LITE = "gemini-2.5-flash-lite-preview-06-17"
 GROK_MODEL = "xai/grok-3-beta"
-MODELS = [CLAUDE_MODEL, OPENAI_MODEL, OPENAI_MODEL_O3, GEMINI_MODEL_PRO_25]
+MODELS = [GEMINI_MODEL_PRO_25]
 CLAUDE_MODEL_SONNET_4 = "claude-sonnet-4-20250514"
 CLAUDE_MODEL_OPUS_4 = "claude-opus-4-20250514"
-MODELS = [CLAUDE_MODEL_OPUS_4, CLAUDE_MODEL, OPENAI_MODEL, OPENAI_MODEL_O3, GEMINI_MODEL_PRO_25]
+MODELS = [GEMINI_MODEL_PRO_25]
 
 def get_fallback_model(current_model, tried_models):
     """Get a fallback model that hasn't been tried yet"""
@@ -3082,7 +3082,7 @@ def doPatchUntilSuccess(log_file, fuzzer_path, project_dir, project_name, focus,
         # Select a model to use for this iteration
         # Start with more capable models, then try others if needed
         #only use the best model
-        available_models = [CLAUDE_MODEL_OPUS_4, OPENAI_MODEL_O3]
+        available_models = [GEMINI_MODEL_PRO_25]
         
         # Filter out models we've already tried
         untried_models = [model for model in available_models if model not in tried_models]

@@ -1248,6 +1248,15 @@ func (s *defaultCRSService) processTask(myFuzzer string, taskDetail models.TaskD
         return err // Or handle the error however you were before
     }
 
+    // If myFuzzer is still the base fuzzerDir (no sanitizer), update it to use the first sanitizer directory
+    // This ensures the path contains sanitizer suffix (e.g., "libpng-address") expected by Python scripts
+    if myFuzzer == "" || myFuzzer == fuzzerDir {
+        if len(sanitizerDirs) > 0 {
+            myFuzzer = sanitizerDirs[0] // Use first sanitizer directory (typically address)
+            log.Printf("Updated myFuzzer to use sanitizer directory: %s", myFuzzer)
+        }
+    }
+
     // Collect all fuzzers from all sanitizer builds and run them in parallel
     var allFuzzers []string
     // Make a thread-safe copy of the sanitizer directories
@@ -8131,8 +8140,56 @@ func (s *defaultCRSService) downloadAndVerifySource(taskDir string, source model
     if s.isSASTokenExpired(source.URL) {
         return fmt.Errorf("SAS token for %s has expired or will expire soon", source.Type)
     }
-    
     outPath := path.Join(taskDir, fmt.Sprintf("%s.tar.gz", source.Type))
+
+    // Support local file:// URLs so submitters can provide repackaged archives
+    // that are accessible on the worker host. We copy the file into the task
+    // directory and compute/verify SHA256 just like for HTTP downloads.
+    if strings.HasPrefix(source.URL, "file://") {
+        u, err := url.Parse(source.URL)
+        if err != nil {
+            return fmt.Errorf("invalid file URL %s: %v", source.URL, err)
+        }
+        srcPath := u.Path
+        if srcPath == "" {
+            return fmt.Errorf("empty path in file URL: %s", source.URL)
+        }
+
+        // Ensure source exists and is readable
+        if _, err := os.Stat(srcPath); err != nil {
+            return fmt.Errorf("failed to stat local file %s: %v", srcPath, err)
+        }
+
+        // Copy and compute SHA256
+        in, err := os.Open(srcPath)
+        if err != nil {
+            return fmt.Errorf("failed to open local file %s: %v", srcPath, err)
+        }
+        defer in.Close()
+
+        out, err := os.Create(outPath)
+        if err != nil {
+            return fmt.Errorf("failed to create output file %s: %v", outPath, err)
+        }
+        defer out.Close()
+
+        h := sha256.New()
+        written, err := io.Copy(io.MultiWriter(out, h), in)
+        if err != nil {
+            os.Remove(outPath)
+            return fmt.Errorf("failed to copy local file %s: %v", srcPath, err)
+        }
+
+        downloadedHash := hex.EncodeToString(h.Sum(nil))
+        if downloadedHash != source.SHA256 {
+            os.Remove(outPath)
+            return fmt.Errorf("SHA256 mismatch for %s (local file)\nExpected: %s\nGot:      %s",
+                source.Type, source.SHA256, downloadedHash)
+        }
+
+        log.Printf("Successfully copied %s (local) to %s (%d bytes)", source.Type, outPath, written)
+        return nil
+    }
     
     maxRetries := 3
     for attempt := 1; attempt <= maxRetries; attempt++ {
