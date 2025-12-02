@@ -1,0 +1,9 @@
+homepage: "https://github.com/cpeditor/cpeditor"
+language: c++
+primary_contact: "your-email@example.com"
+auto_ccs:
+  - "maintainer@example.com"
+sanitizers:
+  - address
+  - undefined
+main_repo: "https://github.com/cpeditor/cpeditor"
