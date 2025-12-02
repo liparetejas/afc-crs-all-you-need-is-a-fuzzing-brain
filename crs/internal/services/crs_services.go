@@ -1076,6 +1076,18 @@ func (s *defaultCRSService) prepareTaskEnvironment(
                 return nil, nil, fmt.Errorf("DockerfileFullPath does not exist: %s", dockerfileFullPath)
             }
 
+            // Copy extracted repo into Docker build context so COPY commands can access it
+            extractedRepoPath := filepath.Join(taskDir, taskDetail.ProjectName)
+            if stat, errStat := os.Stat(extractedRepoPath); errStat == nil && stat.IsDir() {
+                repoDestInContext := filepath.Join(dockerfilePath, taskDetail.ProjectName)
+                log.Printf("[Go INFO] Copying extracted repo %s -> %s for Docker build context (taskDir: %s)\n", extractedRepoPath, repoDestInContext, taskDir)
+                if errCopy := copyDir(extractedRepoPath, repoDestInContext); errCopy != nil {
+                    log.Printf("[Go WARN] Failed to copy extracted repo to build context: %v (taskDir: %s)\n", errCopy, taskDir)
+                } else {
+                    log.Printf("[Go INFO] Successfully copied extracted repo to build context (taskDir: %s)\n", taskDir)
+                }
+            }
+
             maxAttempts := 5
             for attempt := 1; attempt <= maxAttempts; attempt++ {
                 // build docker image for the project
@@ -3861,6 +3873,31 @@ func getCloningLockForTaskDir(taskDir string) *sync.Mutex {
 	return lock
 }
 
+// Helper function to recursively copy directories (uses existing copyFile helper)
+func copyDir(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		srcPath := filepath.Join(src, entry.Name())
+		dstPath := filepath.Join(dst, entry.Name())
+		if entry.IsDir() {
+			if err := copyDir(srcPath, dstPath); err != nil {
+				return err
+			}
+		} else {
+			if err := copyFile(srcPath, dstPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Helper function to execute a command and stream its output (remains the same)
 func runCommandAndStreamOutput(cmd *exec.Cmd, commandDesc string) error {
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -4064,6 +4101,7 @@ func cloneOssFuzzAndMainRepoOnce(taskDir, projectName, sanitizerDir string) erro
 
 	// 2. Clone OSS-Fuzz if it doesn't exist
 	// This block is now protected by cloningLock
+	ossFuzzAlreadyExists := false
 	if _, err := os.Stat(ossFuzzDir); os.IsNotExist(err) {
 		fmt.Printf("[Go INFO] OSS-Fuzz directory %s not found. Cloning (taskDir: %s)...\n", ossFuzzDir, taskDir)
 		cmd := exec.Command("git", "clone", "--depth", "1", "https://github.com/google/oss-fuzz", ossFuzzDir)
@@ -4074,7 +4112,33 @@ func cloneOssFuzzAndMainRepoOnce(taskDir, projectName, sanitizerDir string) erro
 		return fmt.Errorf("failed to stat OSS-Fuzz directory %s for taskDir %s: %v", ossFuzzDir, taskDir, err)
 	} else {
 		fmt.Printf("[Go INFO] OSS-Fuzz directory %s already exists. Skipping clone (taskDir: %s).\n", ossFuzzDir, taskDir)
-        return nil
+		ossFuzzAlreadyExists = true
+	}
+
+	// 2.5. Copy project overlay from fuzz-tooling/projects into oss-fuzz/projects
+	fuzzToolingProjectsDir := filepath.Join(taskDir, "fuzz-tooling", "projects")
+	if stat, errStat := os.Stat(fuzzToolingProjectsDir); errStat == nil && stat.IsDir() {
+		ossFuzzProjectsDir := filepath.Join(ossFuzzDir, "projects")
+		entries, errRead := os.ReadDir(fuzzToolingProjectsDir)
+		if errRead == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					srcPath := filepath.Join(fuzzToolingProjectsDir, entry.Name())
+					dstPath := filepath.Join(ossFuzzProjectsDir, entry.Name())
+					fmt.Printf("[Go INFO] Copying project overlay %s -> %s (taskDir: %s)\n", srcPath, dstPath, taskDir)
+					if errCopy := copyDir(srcPath, dstPath); errCopy != nil {
+						fmt.Printf("[Go WARN] Failed to copy project overlay %s: %v (taskDir: %s)\n", entry.Name(), errCopy, taskDir)
+					} else {
+						fmt.Printf("[Go INFO] Successfully copied project overlay %s (taskDir: %s)\n", entry.Name(), taskDir)
+					}
+				}
+			}
+		}
+	}
+
+	// If OSS-Fuzz already existed, we've now done the overlay copy, so we can return
+	if ossFuzzAlreadyExists {
+		return nil
 	}
 
 	// 3. Read project.yaml to get main_repo URL

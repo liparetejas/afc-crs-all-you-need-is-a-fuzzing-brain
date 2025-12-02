@@ -101,7 +101,7 @@ def extract_tar_to_dir(tar_path: str, extract_dir: str) -> None:
         tf.extractall(path=extract_dir)
 
 
-def make_fuzz_tooling_tar_from_extracted(extract_dir: str, out_tar_path: str) -> None:
+def make_fuzz_tooling_tar_from_extracted(extract_dir: str, out_tar_path: str, overlay_projects_dir: Optional[str] = None) -> None:
     # Ensure contents are under a directory named `fuzz-tooling`
     entries = [e for e in os.listdir(extract_dir) if not e.startswith('.')]
     fuzz_root = os.path.join(extract_dir, 'fuzz-tooling')
@@ -117,6 +117,18 @@ def make_fuzz_tooling_tar_from_extracted(extract_dir: str, out_tar_path: str) ->
         # move all top-level entries into fuzz-tooling
         for e in entries:
             shutil.move(os.path.join(extract_dir, e), fuzz_root)
+
+    # If a local overlay for projects is provided, copy into fuzz-tooling/projects
+    if overlay_projects_dir and os.path.isdir(overlay_projects_dir):
+        dest_projects = os.path.join(fuzz_root, 'projects')
+        os.makedirs(dest_projects, exist_ok=True)
+        for name in os.listdir(overlay_projects_dir):
+            src_path = os.path.join(overlay_projects_dir, name)
+            dst_path = os.path.join(dest_projects, name)
+            if os.path.isdir(src_path):
+                shutil.copytree(src_path, dst_path, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src_path, dst_path)
 
     # Create a tar.gz from fuzz-tooling directory
     with tarfile.open(out_tar_path, 'w:gz') as tf:
@@ -217,6 +229,7 @@ def main():
     p.add_argument('--fuzz-tooling-ref', default=DEFAULT_FUZZ_TOOLING_REF, help='Fuzz tooling ref (commit/tag/branch)')
     p.add_argument('--tooling-local', action='store_true', help='Download and repackage tooling tarball locally as fuzz-tooling and submit as file:// URL')
     p.add_argument('--tooling-out', default=None, help='When used with --tooling-local, write the repackaged tarball to this path instead of a temp file (keeps file after script exits)')
+    p.add_argument('--tooling-overlay-projects', default=None, help='Optional local overlay directory to inject under fuzz-tooling/projects (e.g., oss-fuzz/projects containing your project folder)')
     p.add_argument('--repack-repo-local', action='store_true', help='Repackage the repo tarball so its top-level directory equals --project-name and submit it as file:// URL')
     p.add_argument('--repo-out', default=None, help='When used with --repack-repo-local, write the repackaged repo tarball to this path instead of a temp file')
     p.add_argument('--build-sh', default=None, help='Path to build.sh to inject into the repo tarball (only used with --repack-repo-local)')
@@ -402,7 +415,13 @@ def main():
             sys.exit(1)
 
         try:
-            make_fuzz_tooling_tar_from_extracted(extract_dir, out_path)
+            # Overlay local projects if provided
+            overlay_dir = None
+            if args.tooling_overlay_projects:
+                candidate = os.path.abspath(args.tooling_overlay_projects)
+                if os.path.isdir(candidate):
+                    overlay_dir = candidate
+            make_fuzz_tooling_tar_from_extracted(extract_dir, out_path, overlay_projects_dir=overlay_dir)
         except Exception as e:
             print(f"Failed to create repackaged fuzz-tooling tarball: {e}")
             if cleanup_td and os.path.isdir(td):

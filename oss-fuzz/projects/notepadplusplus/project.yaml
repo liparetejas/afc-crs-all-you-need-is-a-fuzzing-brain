@@ -1,0 +1,9 @@
+homepage: "https://notepad-plus-plus.org"
+language: c++
+primary_contact: "your-email@example.com"
+auto_ccs:
+  - "maintainer@example.com"
+sanitizers:
+  - address
+  - undefined
+main_repo: "https://github.com/notepad-plus-plus/notepad-plus-plus"
